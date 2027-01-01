@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -20,9 +21,13 @@ import com.whispermmepub.wowcolornote.model.Note
 import com.whispermmepub.wowcolornote.ui.WoWPalette
 import com.whispermmepub.wowcolornote.ui.dp
 import com.whispermmepub.wowcolornote.ui.rounded
+import com.whispermmepub.wowcolornote.voice.DownloadCancelled
+import com.whispermmepub.wowcolornote.voice.ModelManager
+import com.whispermmepub.wowcolornote.voice.VoiceLanguage
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class SettingsActivity : AppCompatActivity() {
     private val io = Executors.newSingleThreadExecutor()
@@ -165,8 +170,42 @@ class SettingsActivity : AppCompatActivity() {
                 .setNegativeButton("Cancel", null).show()
         }
 
+        section(root, "Voice dictation")
+        val voiceLang = ModelManager.language(this)
+        row(root, "Voice Language", voiceLang.label) {
+            val languages = VoiceLanguage.entries
+            choice(
+                "Voice Language",
+                languages.map { it.label }.toTypedArray(),
+                languages.indexOf(ModelManager.language(this))
+            ) { i ->
+                ModelManager.setLanguage(this, languages[i])
+                render()
+            }
+        }
+        VoiceLanguage.entries.forEach { lang ->
+            val downloaded = ModelManager.isDownloaded(this, lang)
+            val subtitle = if (downloaded) {
+                val onDeviceMb = (ModelManager.tinyparFile(this).length() +
+                    ModelManager.vadFile(this).length() +
+                    ModelManager.modelFile(this, lang).length()) / 1_048_576
+                "Downloaded • $onDeviceMb MB on device"
+            } else {
+                "Not downloaded • ${ModelManager.downloadMb(lang)} MB download"
+            }
+            row(root, "${lang.label} voice model", subtitle) {
+                if (downloaded) confirmDeleteVoiceModel(lang) else downloadVoiceModel(lang)
+            }
+        }
+        row(root, "Voice commands", "ပုဒ်မချ • ဖျက်လိုက် • နောက်တစ်ကြောင်း …") {
+            showTextDialog("Voice commands", VOICE_COMMANDS_HELP)
+        }
+
         section(root, "About")
         row(root, "WoW Note", "ColorNote-style Myanmar note app • Premium Navy") { }
+        row(root, "Open-source licenses", "GPL-3.0 • TinyASR • Silero VAD") {
+            showTextDialog("Open-source licenses", OPEN_SOURCE_LICENSES)
+        }
 
         scroll.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(scroll)
@@ -250,5 +289,101 @@ class SettingsActivity : AppCompatActivity() {
     override fun onDestroy() {
         io.shutdown()
         super.onDestroy()
+    }
+
+    private fun confirmDeleteVoiceModel(lang: VoiceLanguage) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete voice model?")
+            .setMessage(
+                "${lang.label} model will be removed from this device. " +
+                    "You can download it again later."
+            )
+            .setPositiveButton("Delete") { _, _ ->
+                ModelManager.modelFile(this, lang).delete()
+                java.io.File(ModelManager.modelDir(this), lang.modelName + ".gz.part").delete()
+                render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun downloadVoiceModel(lang: VoiceLanguage) {
+        val cancelled = AtomicBoolean(false)
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            setPadding(dp(24), dp(20), dp(24), dp(8))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Downloading ${lang.label} voice model")
+            .setView(progressBar)
+            .setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> cancelled.set(true) }
+            .show()
+        io.execute {
+            try {
+                ModelManager.downloadAll(this, lang, { cancelled.get() }) { fraction ->
+                    runOnUiThread { progressBar.progress = (fraction * 100).toInt() }
+                }
+                runOnUiThread {
+                    dialog.dismiss()
+                    Toast.makeText(this, "Voice model ready", Toast.LENGTH_SHORT).show()
+                    render()
+                }
+            } catch (e: DownloadCancelled) {
+                runOnUiThread {
+                    dialog.dismiss()
+                    Toast.makeText(
+                        this, "Download cancelled — it will resume next time", Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dialog.dismiss()
+                    Toast.makeText(this, e.message ?: "Download failed", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun showTextDialog(title: String, body: String) {
+        val text = TextView(this).apply {
+            this.text = body
+            textSize = 14f
+            setTextColor(WoWPalette.TEXT)
+            setPadding(dp(22), dp(14), dp(22), dp(8))
+            setTextIsSelectable(true)
+        }
+        val scroll = ScrollView(this).apply { addView(text) }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(scroll)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private companion object {
+        val VOICE_COMMANDS_HELP = """
+            While dictating, pause, say the command on its own, then pause again:
+
+            • ပုဒ်ကလေးချ  →  ၊
+            • ပုဒ်မချ  →  ။
+            • နောက်တစ်ကြောင်း / enter  →  new line
+            • ဖျက်လိုက် / delete  →  delete last word
+            • အရှေ့ကစာကို ဖျက်လိုက်  →  delete last sentence
+            • space  →  insert a space
+            • comma / full stop / new line  →  , . and new line (English)
+
+            Pausing while you speak adds a space, not a full stop — say ပုဒ်မချ when you want ။. Command words inside a longer sentence are written as normal text.
+        """.trimIndent()
+
+        val OPEN_SOURCE_LICENSES = """
+            WoW Note is free software under the GNU General Public License v3.0 or later. Source code: github.com/whispermmepub/wow-color-note
+
+            Voice dictation uses TinyASR by Telegram (GPL-3.0-or-later): huggingface.co/TelegramMessenger/TinyASR and github.com/dkaraush/tinyasr. Models were trained primarily on YODAS v3 (ESPnet, CC BY 3.0).
+
+            Voice activity detection uses Silero VAD (MIT License).
+
+            Dictation runs fully on this device. Your voice is not uploaded.
+        """.trimIndent()
     }
 }

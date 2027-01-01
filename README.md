@@ -1,6 +1,10 @@
 # WoW Note
 
-A speed-first offline Android note app inspired by the simplicity of ColorNote, with Myanmar calendar support, custom fonts, fast edit/preview, note colors and local SQLite storage.
+A speed-first offline Android note app inspired by the simplicity of
+ColorNote, with Myanmar calendar support, custom fonts, fast edit/preview,
+note colors, local SQLite storage and on-device voice dictation
+(Myanmar + English, Telegram TinyASR — models download once, then offline;
+your voice is never uploaded).
 
 ## Design goals
 - Instant startup and note opening
@@ -12,4 +16,17 @@ A speed-first offline Android note app inspired by the simplicity of ColorNote, 
 - Premium theme family shared with other WoW apps
 
 ## Build
-Open with Android Studio (JDK 17) or run the GitHub Actions Android workflow.
+JDK 17+:
+
+```sh
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+Release signing reads `WOW_RELEASE_STORE_FILE`, `WOW_RELEASE_STORE_PASSWORD`,
+`WOW_RELEASE_KEY_ALIAS`, `WOW_RELEASE_KEY_PASSWORD` from the environment (or
+an untracked `keystore.properties`). See `docs/HANDOFF.md` for the current
+record, workflow and roadmap, and `CHANGELOG.md` for release history.
+
+## License
+GPL-3.0-or-later (see `LICENSE`). Third-party components are listed in
+`THIRD_PARTY_NOTICES.md`.

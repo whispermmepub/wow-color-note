@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <application
@@ -13,7 +16,7 @@
         <receiver android:name=".reminder.ReminderReceiver" android:exported="false" />
         <activity android:name=".SettingsActivity" android:screenOrientation="portrait" />
         <activity android:name=".CalendarActivity" android:screenOrientation="portrait" />
-        <activity android:name=".EditorActivity" />
+        <activity android:name=".EditorActivity" android:configChanges="keyboardHidden|orientation|screenSize" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
