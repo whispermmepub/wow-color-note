@@ -1,0 +1,12 @@
+.gradle/
+build/
+app/build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+.idea/
+*.iml
+# Decoded by scripts/decode-binaries.sh from .b64 text in repo
+app/src/main/jniLibs/*/libwowasr.so
+gradle/wrapper/gradle-wrapper.jar
