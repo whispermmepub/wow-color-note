@@ -24,6 +24,7 @@ import com.whispermmepub.wowcolornote.ui.rounded
 import com.whispermmepub.wowcolornote.voice.DownloadCancelled
 import com.whispermmepub.wowcolornote.voice.ModelManager
 import com.whispermmepub.wowcolornote.voice.VoiceLanguage
+import com.whispermmepub.wowcolornote.voice.VoiceMode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -171,15 +172,15 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         section(root, "Voice dictation")
-        val voiceLang = ModelManager.language(this)
-        row(root, "Voice Language", voiceLang.label) {
-            val languages = VoiceLanguage.entries
+        val voiceMode = ModelManager.mode(this)
+        row(root, "Voice Language", voiceMode.label) {
+            val modes = VoiceMode.entries
             choice(
                 "Voice Language",
-                languages.map { it.label }.toTypedArray(),
-                languages.indexOf(ModelManager.language(this))
+                modes.map { it.label }.toTypedArray(),
+                modes.indexOf(ModelManager.mode(this))
             ) { i ->
-                ModelManager.setLanguage(this, languages[i])
+                ModelManager.setMode(this, modes[i])
                 render()
             }
         }
@@ -197,10 +198,6 @@ class SettingsActivity : AppCompatActivity() {
                 if (downloaded) confirmDeleteVoiceModel(lang) else downloadVoiceModel(lang)
             }
         }
-        row(root, "Voice commands", "ပုဒ်မချ • ဖျက်လိုက် • နောက်တစ်ကြောင်း …") {
-            showTextDialog("Voice commands", VOICE_COMMANDS_HELP)
-        }
-
         section(root, "About")
         row(root, "WoW Note", "ColorNote-style Myanmar note app • Premium Navy") { }
         row(root, "Open-source licenses", "GPL-3.0 • TinyASR • Silero VAD") {
@@ -362,19 +359,6 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private companion object {
-        val VOICE_COMMANDS_HELP = """
-            While dictating, pause, say the command on its own, then pause again:
-
-            • ပုဒ်ကလေးချ  →  ၊
-            • ပုဒ်မချ  →  ။
-            • နောက်တစ်ကြောင်း / enter  →  new line
-            • ဖျက်လိုက် / delete  →  delete last word
-            • အရှေ့ကစာကို ဖျက်လိုက်  →  delete last sentence
-            • space  →  insert a space
-            • comma / full stop / new line  →  , . and new line (English)
-
-            Pausing while you speak adds a space, not a full stop — say ပုဒ်မချ when you want ။. Command words inside a longer sentence are written as normal text.
-        """.trimIndent()
 
         val OPEN_SOURCE_LICENSES = """
             WoW Note is free software under the GNU General Public License v3.0 or later. Source code: github.com/whispermmepub/wow-color-note

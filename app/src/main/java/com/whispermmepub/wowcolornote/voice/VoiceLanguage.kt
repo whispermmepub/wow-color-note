@@ -36,3 +36,23 @@ enum class VoiceLanguage(
             entries.firstOrNull { it.code == code } ?: MYANMAR
     }
 }
+
+/**
+ * Dictation mode chosen by the owner. MIXED (default) runs both models and
+ * picks per phrase, so Myanmar and English can be spoken in one session
+ * without switching. Single-language modes use one model with two threads.
+ */
+enum class VoiceMode(
+    val code: String,
+    val label: String,
+    val languages: List<VoiceLanguage>
+) {
+    MIXED("mixed", "မြန်မာ + English", listOf(VoiceLanguage.MYANMAR, VoiceLanguage.ENGLISH)),
+    MYANMAR("my", "မြန်မာ (Myanmar)", listOf(VoiceLanguage.MYANMAR)),
+    ENGLISH("en", "English", listOf(VoiceLanguage.ENGLISH));
+
+    companion object {
+        fun fromCode(code: String?): VoiceMode =
+            entries.firstOrNull { it.code == code } ?: MIXED
+    }
+}

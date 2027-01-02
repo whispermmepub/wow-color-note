@@ -12,6 +12,8 @@ import android.net.Uri
 import android.provider.Settings
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.style.UnderlineSpan
+import android.text.Spanned
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -43,9 +45,12 @@ import com.whispermmepub.wowcolornote.ui.dp
 import com.whispermmepub.wowcolornote.ui.rounded
 import com.whispermmepub.wowcolornote.voice.DictationTextBuilder
 import com.whispermmepub.wowcolornote.voice.DownloadCancelled
+import com.whispermmepub.wowcolornote.voice.MixedDictationCoordinator
 import com.whispermmepub.wowcolornote.voice.ModelManager
 import com.whispermmepub.wowcolornote.voice.VoiceEngine
 import com.whispermmepub.wowcolornote.voice.VoiceLanguage
+import com.whispermmepub.wowcolornote.voice.VoiceMode
+import com.whispermmepub.wowcolornote.voice.VoiceWord
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -81,6 +86,11 @@ class EditorActivity : AppCompatActivity() {
     private val downloadCancelled = AtomicBoolean(false)
     private var pendingStartAfterPermission = false
     private var dictationBuilder: DictationTextBuilder? = null
+    private var mixedCoordinator: MixedDictationCoordinator? = null
+    private var dictationCancelled = false
+    private var dictationStartedAtMs = 0L
+    private val levelHistory = ArrayDeque<Float>()
+    private lateinit var voiceUndoBtn: TextView
     private var dictationEnd = 0
 
     private var note = Note()
@@ -188,11 +198,11 @@ class EditorActivity : AppCompatActivity() {
         micBtn = ImageView(this).apply {
             setImageResource(R.drawable.ic_mic)
             setColorFilter(WoWPalette.ACCENT)
-            contentDescription = "Voice dictation. Long-press to choose language."
+            contentDescription = "Voice dictation. Tap to start or finish. Long-press to choose language, or to cancel while dictating."
             setPadding(dp(9), dp(9), dp(9), dp(9))
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             setOnClickListener { toggleDictation() }
-            setOnLongClickListener { showVoiceLanguagePicker(); true }
+            setOnLongClickListener { if (dictating) cancelDictation() else showVoiceLanguagePicker(); true }
         }
         bar.addView(btn("Aa") { showReaderSettings() })
         bar.addView(pinBtn)
@@ -271,6 +281,20 @@ class EditorActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
+        voiceUndoBtn = TextView(this).apply {
+            text = "↩"
+            textSize = 18f
+            setTextColor(WoWPalette.ACCENT)
+            gravity = Gravity.CENTER
+            contentDescription = "Undo last dictated phrase"
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener {
+                if (dictationBuilder?.undoLastPhrase() == true) {
+                    applyDictationToEditor()
+                    scheduleSave()
+                }
+            }
+        }
         voiceBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -279,6 +303,7 @@ class EditorActivity : AppCompatActivity() {
             visibility = View.GONE
             addView(voiceStatus, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(voiceProgress, LinearLayout.LayoutParams(dp(90), ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(voiceUndoBtn)
             addView(voiceActionBtn)
         }
 
@@ -737,10 +762,18 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
+    private fun cancelDictation() {
+        if (dictating) {
+            dictationCancelled = true
+            voiceStatus.text = "Cancelling…"
+            voiceEngine.stop()
+        }
+    }
+
     private fun startDictation() {
-        val lang = ModelManager.language(this)
-        if (!ModelManager.isDownloaded(this, lang)) {
-            showDownloadPrompt(lang)
+        val mode = ModelManager.mode(this)
+        if (!ModelManager.isDownloaded(this, mode)) {
+            showDownloadPrompt(mode)
             return
         }
         if (!editing) setEditing(true, focusBody = true)
@@ -750,19 +783,59 @@ class EditorActivity : AppCompatActivity() {
         if (end > start) bodyEdit.text.delete(start, end)
         start = min(start, bodyEdit.text.length)
         dictationBuilder = DictationTextBuilder(
-            lang, bodyEdit.text.subSequence(0, start).toString()
+            mode.languages.first(), bodyEdit.text.subSequence(0, start).toString()
         )
         dictationEnd = start
         dictating = true
+        dictationCancelled = false
+        dictationStartedAtMs = System.currentTimeMillis()
+        levelHistory.clear()
         micBtn.setColorFilter(WoWPalette.DANGER)
         showVoiceBar(
-            "● Listening… ${lang.label} • say ပုဒ်မချ / ဖျက်လိုက် as commands",
+            "● Listening… ${mode.label}",
             null, "Stop"
         ) { stopDictation() }
+        // Mixed mode: both models hear the same audio; the coordinator
+        // picks the real-language phrase each time (see MixedDictation.kt).
+        mixedCoordinator = if (mode == VoiceMode.MIXED) {
+            MixedDictationCoordinator().apply {
+                listener = object : MixedDictationCoordinator.Listener {
+                    override fun onSegment(words: List<VoiceWord>, lang: VoiceLanguage) {
+                        dictationBuilder?.appendWords(words, lang)
+                        applyDictationToEditor()
+                        scheduleSave()
+                    }
+
+                    override fun onPartial(text: String, lang: VoiceLanguage) {
+                        dictationBuilder?.setPartial(text, lang)
+                        applyDictationToEditor()
+                    }
+                }
+            }
+        } else {
+            null
+        }
         voiceEngine.listener = object : VoiceEngine.Listener {
-            override fun onEvents(json: String) {
-                dictationBuilder?.applyEvents(json)
+            override fun onEvents(lang: VoiceLanguage, json: String) {
+                val coordinator = mixedCoordinator
+                if (coordinator != null) {
+                    coordinator.onEvents(lang, json)
+                } else {
+                    dictationBuilder?.applyEvents(json)
+                }
                 applyDictationToEditor()
+            }
+
+            override fun onLevel(level: Float) {
+                if (!dictating) return
+                levelHistory.addLast(level)
+                while (levelHistory.size > 14) levelHistory.removeFirst()
+                val bars = levelHistory.joinToString("") { lv ->
+                    "▁▂▃▄▅▆▇"[(lv * 6).toInt().coerceIn(0, 6)].toString()
+                }
+                val elapsedSec = (System.currentTimeMillis() - dictationStartedAtMs) / 1000
+                val timer = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60)
+                voiceStatus.text = "● ${mode.label}  $timer  $bars"
             }
 
             override fun onError(message: String) {
@@ -770,6 +843,18 @@ class EditorActivity : AppCompatActivity() {
             }
 
             override fun onFinished() {
+                if (dictationCancelled) {
+                    // Discard everything dictated this session, keep prefix.
+                    mixedCoordinator = null
+                    dictationBuilder?.let { b ->
+                        b.committed.setLength(0)
+                        b.committed.append(b.initialPrefix)
+                        b.partialText = ""
+                    }
+                } else {
+                    mixedCoordinator?.finish()
+                    mixedCoordinator = null
+                }
                 dictationBuilder?.finish()
                 applyDictationToEditor()
                 dictationBuilder = null
@@ -779,7 +864,10 @@ class EditorActivity : AppCompatActivity() {
                 scheduleSave()
             }
         }
-        voiceEngine.start(lang, titleEdit.text.toString())
+        val beforeCursor = bodyEdit.text.subSequence(0, start).toString()
+        val contextText = (titleEdit.text.toString().trim() + " " +
+            beforeCursor.takeLast(80)).trim()
+        voiceEngine.start(mode, contextText)
     }
 
     private fun applyDictationToEditor() {
@@ -791,58 +879,81 @@ class EditorActivity : AppCompatActivity() {
             text.replace(0, end, display)
         }
         dictationEnd = display.length
+        // Live preview: interim words are underlined on a tinted background
+        // until the final phrase replaces them.
+        val previewStart = builder.previewStart()
+        val spannable = bodyEdit.text
+        spannable.getSpans(0, spannable.length, BackgroundColorSpan::class.java)
+            .forEach { spannable.removeSpan(it) }
+        spannable.getSpans(0, spannable.length, UnderlineSpan::class.java)
+            .forEach { spannable.removeSpan(it) }
+        if (previewStart in 0 until display.length) {
+            val tint = (WoWPalette.ACCENT and 0x00FFFFFF) or 0x33000000
+            spannable.setSpan(
+                BackgroundColorSpan(tint), previewStart, display.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            spannable.setSpan(
+                UnderlineSpan(), previewStart, display.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
         bodyEdit.setSelection(min(display.length, text.length))
     }
 
     private fun showVoiceLanguagePicker() {
-        val languages = VoiceLanguage.entries
-        val labels = languages.map { lang ->
-            "${lang.label}  •  " + if (ModelManager.isDownloaded(this, lang)) {
+        val modes = VoiceMode.entries
+        val labels = modes.map { mode ->
+            "${mode.label}  •  " + if (ModelManager.isDownloaded(this, mode)) {
                 "downloaded"
             } else {
-                "download ${ModelManager.downloadMb(lang)} MB"
+                "download ${ModelManager.downloadMb(this, mode)} MB"
             }
         }.toTypedArray()
-        val current = languages.indexOf(ModelManager.language(this))
+        val current = modes.indexOf(ModelManager.mode(this))
         AlertDialog.Builder(this)
             .setTitle("Voice language")
             .setSingleChoiceItems(labels, current) { dialog, which ->
-                val lang = languages[which]
-                ModelManager.setLanguage(this, lang)
+                val mode = modes[which]
+                ModelManager.setMode(this, mode)
                 dialog.dismiss()
-                Toast.makeText(this, "Voice language: ${lang.label}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Voice language: ${mode.label}", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun showDownloadPrompt(lang: VoiceLanguage) {
+    private fun showDownloadPrompt(mode: VoiceMode) {
+        val missing = ModelManager.missingLanguages(this, mode)
+            .joinToString(" + ") { it.label }
         AlertDialog.Builder(this)
             .setTitle("Download voice model")
             .setMessage(
-                "${lang.label} voice model (${ModelManager.downloadMb(lang)} MB) will be " +
+                "$missing voice model (${ModelManager.downloadMb(this, mode)} MB) will be " +
                     "downloaded once and kept on this device. After that, dictation works offline."
             )
-            .setPositiveButton("Download") { _, _ -> downloadModel(lang) }
+            .setPositiveButton("Download") { _, _ -> downloadModel(mode) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun downloadModel(lang: VoiceLanguage) {
+    private fun downloadModel(mode: VoiceMode) {
         if (downloading) return
         downloading = true
         downloadCancelled.set(false)
-        showVoiceBar("Downloading ${lang.label} voice model…", 0, "Cancel") {
+        showVoiceBar("Downloading ${mode.label} voice model…", 0, "Cancel") {
             downloadCancelled.set(true)
         }
         io.execute {
             try {
-                ModelManager.downloadAll(this, lang, { downloadCancelled.get() }) { fraction ->
+                ModelManager.downloadAll(
+                    this, mode.languages, { downloadCancelled.get() }
+                ) { fraction ->
                     main.post {
                         if (downloading) {
                             val pct = (fraction * 100).toInt()
                             voiceProgress.progress = pct
-                            voiceStatus.text = "Downloading ${lang.label} voice model… $pct%"
+                            voiceStatus.text = "Downloading ${mode.label} voice model… $pct%"
                         }
                     }
                 }
@@ -867,7 +978,7 @@ class EditorActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle("Download failed")
                         .setMessage(e.message ?: "Could not download the voice model")
-                        .setPositiveButton("Retry") { _, _ -> downloadModel(lang) }
+                        .setPositiveButton("Retry") { _, _ -> downloadModel(mode) }
                         .setNegativeButton("Cancel", null)
                         .show()
                 }

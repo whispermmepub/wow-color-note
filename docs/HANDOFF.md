@@ -1,10 +1,22 @@
 # WoW Note — handoff / current record
 
-## Current record (2027-01-01)
+## Current record (2027-01-02)
 
-- Version in this branch: **1.1.3 / versionCode 8**, branch
-  `feature/reconstruct-v113`. Reconstructed from the shipped v1.1.2 APK
-  (decompiled) on top of the v1.0.3 source in this repo.
+- Version: **1.1.7 / versionCode 12** — rescue release. Code is identical
+  to 1.1.4 (mixed Myanmar+English dictation, owner device-tested) with
+  only the version bumped. Owner confirmed 2027-01-02 it opens fine and
+  approved saving this known-good state to GitHub.
+- 1.1.5 (batch voice re-decode on stop, no live preview, WoW Reader
+  themes, card/dialog UI redesign) and the 1.1.6 hotfix would not open
+  on the owner's device; cause unproven (no logcat/screenshot). Top
+  suspects: theme startup code and card binding with real note data.
+  Re-add stepwise later, owner-testing each step: batch voice first,
+  then themes palette/picker, then sheets/cards. Nara read-aloud is
+  deferred by owner decision. Never push file-by-file through the
+  connector (122 approval prompts on 2027-01-01) — batched snapshot
+  push only, binaries stay as existing base64 chunks.
+- 1.1.3 (versionCode 8) reconstructed the shipped v1.1.2 voice source
+  from its APK (decompiled) on top of the v1.0.3 source in this repo.
 - Package `com.whispermmepub.wowcolornote`, minSdk 26, targetSdk 35,
   database `wow_note.db` **version 2** (unchanged — update-install safe).
 - Voice: Telegram TinyASR (`libwowasr.so`, 3 ABIs, reused binary) + Silero
@@ -24,15 +36,7 @@
 
 ## Build
 
-Binary files (`libwowasr.so` x3, `gradle-wrapper.jar`) are stored
-base64-encoded (`.b64.partNN` chunks) because the GitHub connector used to save this
-source accepts UTF-8 text only. Decode first — the script verifies
-SHA-256 of the restored bytes. Gradle also decodes the `.so` files
-automatically on every build (`decodeNativeLibs` in
-`app/build.gradle.kts`), so CI builds work without the script:
-
 ```sh
-sh scripts/decode-binaries.sh
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ./gradlew :app:assembleRelease   # signed when signing env is present
 ```
