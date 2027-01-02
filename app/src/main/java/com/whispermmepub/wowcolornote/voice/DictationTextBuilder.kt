@@ -29,6 +29,27 @@ class DictationTextBuilder(
     /** Raw engine word history, used to reconcile "replace" events. */
     private val committedWords = ArrayList<VoiceWord>()
 
+    /** Snapshots before each committed phrase, for undo (newest last). */
+    private val undoStack = ArrayList<String>()
+
+    /** Start index of the live preview inside [displayText], or -1. */
+    fun previewStart(): Int {
+        if (partialText.isEmpty()) return -1
+        return committed.length + if (needsSpace(partialText)) 1 else 0
+    }
+
+    /** Undo the last dictated phrase/command. Returns false if nothing to undo. */
+    fun undoLastPhrase(): Boolean {
+        if (undoStack.isEmpty()) return false
+        val snapshot = undoStack.removeAt(undoStack.lastIndex)
+        committed.setLength(0)
+        committed.append(snapshot)
+        partialText = ""
+        return true
+    }
+
+    val canUndo: Boolean get() = undoStack.isNotEmpty()
+
     /** Text to show in the editor for the dictated region. */
     fun displayText(): String =
         if (partialText.isEmpty()) committed.toString()
@@ -107,13 +128,19 @@ class DictationTextBuilder(
         return words
     }
 
-    /** Commit recognized words, executing a voice command when the whole utterance is one. */
-    fun appendWords(words: List<VoiceWord>) {
+    /**
+     * Commit recognized words in [segmentLang] (mixed mode: each phrase keeps
+     * its own language's punctuation/cleanup), executing a voice command when
+     * the whole utterance is one. Commands work in both languages either way.
+     */
+    fun appendWords(words: List<VoiceWord>, segmentLang: VoiceLanguage = lang) {
         if (words.isEmpty()) return
+        undoStack += committed.toString()
+        if (undoStack.size > 30) undoStack.removeAt(0)
         val joined = VoiceCommands.joinWords(words)
         val command = VoiceCommands.commandFor(joined)
         if (command == null) {
-            val text = normalizeText(joined)
+            val text = normalizeText(joined, segmentLang)
             if (text.isEmpty()) return
             if (needsSpace(text)) committed.append(' ')
             committed.append(text)
@@ -122,9 +149,9 @@ class DictationTextBuilder(
         commandCount++ // incremented even when the command is a no-op
         when (command) {
             VoiceCommand.COMMA ->
-                appendPunctuation(if (lang == VoiceLanguage.MYANMAR) "၊" else ",")
+                appendPunctuation(if (segmentLang == VoiceLanguage.MYANMAR) "၊" else ",")
             VoiceCommand.FULL_STOP ->
-                appendPunctuation(if (lang == VoiceLanguage.MYANMAR) "။" else ".")
+                appendPunctuation(if (segmentLang == VoiceLanguage.MYANMAR) "။" else ".")
             VoiceCommand.NEW_LINE -> {
                 trimTrailingSpaces()
                 if (committed.isNotEmpty() && committed.last() != '\n') committed.append('\n')
@@ -155,6 +182,11 @@ class DictationTextBuilder(
         }
     }
 
+    /** Live preview from the mixed-mode coordinator. */
+    fun setPartial(text: String, segmentLang: VoiceLanguage) {
+        partialText = if (text.isEmpty()) "" else normalizeText(text, segmentLang)
+    }
+
     /** Called when dictation finishes: drop the partial tail and trailing spaces. */
     fun finish() {
         trimTrailingSpaces()
@@ -173,13 +205,18 @@ class DictationTextBuilder(
      * (only the ပုဒ်မချ command inserts a real full stop), spaces before `၊`
      * are removed, and runs of spaces collapse.
      */
-    fun normalizeText(text: String): String {
-        if (lang != VoiceLanguage.MYANMAR) return text.trim()
+    fun normalizeText(text: String, segmentLang: VoiceLanguage = lang): String {
+        if (segmentLang != VoiceLanguage.MYANMAR) {
+            return text.replace(Regex(" {2,}"), " ")
+                .replace(Regex(" +([,.!?;:%])"), "$1")
+                .trim()
+        }
         return text
             .replace("။.", " ")
             .replace("။", " ")
             .replace(Regex(" {2,}"), " ")
             .replace(" ၊", "၊")
+            .replace(" ။", "။")
             .replace(Regex(" +\n"), "\n")
             .replace(Regex("\n +"), "\n")
             .trim()

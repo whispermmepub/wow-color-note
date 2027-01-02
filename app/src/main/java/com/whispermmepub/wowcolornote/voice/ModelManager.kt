@@ -47,15 +47,36 @@ object ModelManager {
 
     fun tinyparFile(context: Context): File = File(modelDir(context), tinyparFileSpec.name)
 
-    fun language(context: Context): VoiceLanguage =
-        VoiceLanguage.fromCode(
+    /**
+     * Chosen dictation mode. Default is MIXED (Myanmar+English); an explicit
+     * older single-language choice ("my"/"en") is still honoured.
+     */
+    fun mode(context: Context): VoiceMode =
+        VoiceMode.fromCode(
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(KEY_LANGUAGE, "my")
+                .getString(KEY_LANGUAGE, null)
         )
 
-    fun setLanguage(context: Context, lang: VoiceLanguage) {
+    fun setMode(context: Context, mode: VoiceMode) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_LANGUAGE, lang.code).apply()
+            .edit().putString(KEY_LANGUAGE, mode.code).apply()
+    }
+
+    /** Languages in [mode] whose model is not on the device yet. */
+    fun missingLanguages(context: Context, mode: VoiceMode): List<VoiceLanguage> =
+        mode.languages.filter { !isDownloaded(context, it) }
+
+    fun isDownloaded(context: Context, mode: VoiceMode): Boolean =
+        missingLanguages(context, mode).isEmpty()
+
+    /** One-time download size in MB for whatever [mode] still needs. */
+    fun downloadMb(context: Context, mode: VoiceMode): Int {
+        val missing = missingLanguages(context, mode)
+        if (missing.isEmpty()) return 0
+        var gz = missing.sumOf { it.gzBytes }
+        if (vadFile(context).length() <= 100_000) gz += vadFileSpec.gzBytes
+        if (tinyparFile(context).length() <= 10_000) gz += tinyparFileSpec.gzBytes
+        return (gz / 1_048_576).toInt() + 1
     }
 
     /** Length-threshold check only (tinypar punctuation model is optional). */
@@ -76,9 +97,19 @@ object ModelManager {
         lang: VoiceLanguage,
         isCancelled: () -> Boolean,
         onProgress: (Float) -> Unit
+    ) = downloadAll(context, listOf(lang), isCancelled, onProgress)
+
+    /** Download every missing file for all [languages] (mixed mode: both). */
+    fun downloadAll(
+        context: Context,
+        languages: List<VoiceLanguage>,
+        isCancelled: () -> Boolean,
+        onProgress: (Float) -> Unit
     ) {
         val missing = ArrayList<ModelFile>()
-        if (modelFile(context, lang).length() <= 1_000_000) missing += lang.modelFile
+        for (lang in languages) {
+            if (modelFile(context, lang).length() <= 1_000_000) missing += lang.modelFile
+        }
         if (vadFile(context).length() <= 100_000) missing += vadFileSpec
         if (tinyparFile(context).length() <= 10_000) missing += tinyparFileSpec
         if (missing.isEmpty()) {

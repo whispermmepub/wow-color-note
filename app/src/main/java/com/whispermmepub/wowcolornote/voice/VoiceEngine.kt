@@ -18,13 +18,17 @@ import kotlin.math.max
  * Streaming dictation session: microphone -> TinyASR -> JSON events.
  *
  * Audio is recognized fully on device. Callbacks are delivered on the main
- * thread. One engine instance is held by the editor; the native model stays
- * loaded between sessions and is freed on language switch or [shutdown].
+ * thread, tagged with the language whose model produced them. Mixed mode
+ * loads both models and pushes the same audio to both sessions (one
+ * inference thread each — same total as single mode's two, so low-end
+ * phones are not asked for more CPU than before). Models stay loaded
+ * between sessions and are freed on [shutdown].
  */
 class VoiceEngine(context: Context) {
 
     interface Listener {
-        fun onEvents(json: String)
+        fun onEvents(lang: VoiceLanguage, json: String)
+        fun onLevel(level: Float) {}
         fun onError(message: String)
         fun onFinished()
     }
@@ -38,13 +42,12 @@ class VoiceEngine(context: Context) {
     @Volatile
     var listener: Listener? = null
 
-    private var handle: Long = 0
-    private var loadedLang: VoiceLanguage? = null
+    private val handles = HashMap<VoiceLanguage, Long>()
 
-    fun start(lang: VoiceLanguage, contextTitle: String) {
+    fun start(mode: VoiceMode, contextTitle: String) {
         if (running.compareAndSet(false, true)) {
             stopRequested.set(false)
-            executor.execute { recordLoop(lang, contextTitle) }
+            executor.execute { recordLoop(mode, contextTitle) }
         }
     }
 
@@ -54,22 +57,14 @@ class VoiceEngine(context: Context) {
 
     fun shutdown() {
         executor.execute {
-            if (handle != 0L) {
-                TinyAsrNative.nativeFree(handle)
-                handle = 0
-                loadedLang = null
-            }
+            for ((_, h) in handles) if (h != 0L) TinyAsrNative.nativeFree(h)
+            handles.clear()
         }
         executor.shutdown()
     }
 
-    private fun ensureLoaded(lang: VoiceLanguage): Long {
-        if (handle != 0L && loadedLang == lang) return handle
-        if (handle != 0L) {
-            TinyAsrNative.nativeFree(handle)
-            handle = 0
-            loadedLang = null
-        }
+    private fun ensureLoaded(lang: VoiceLanguage, threads: Int): Long {
+        handles[lang]?.let { if (it != 0L) return it }
         if (!ModelManager.isDownloaded(appContext, lang)) {
             throw Exception("Voice model is not downloaded yet")
         }
@@ -82,34 +77,40 @@ class VoiceEngine(context: Context) {
         if (h == 0L) {
             throw Exception("Could not load voice model: " + TinyAsrNative.nativeLastError())
         }
-        TinyAsrNative.nativeSetThreads(h, 2)
-        handle = h
-        loadedLang = lang
+        TinyAsrNative.nativeSetThreads(h, threads)
+        handles[lang] = h
         return h
     }
 
     // RECORD_AUDIO is requested by the editor before start(); re-checked
     // here so a revoked permission fails cleanly instead of crashing.
     @SuppressLint("MissingPermission")
-    private fun recordLoop(lang: VoiceLanguage, contextTitle: String) {
+    private fun recordLoop(mode: VoiceMode, contextTitle: String) {
         var recorder: AudioRecord? = null
-        var session: Long = 0
+        val sessions = ArrayList<Pair<VoiceLanguage, Long>>()
         try {
             if (TinyAsrNative.loadError != null) {
                 throw Exception(
                     "Voice engine unavailable on this device (${TinyAsrNative.loadError})"
                 )
             }
-            val h = ensureLoaded(lang)
-            session = TinyAsrNative.nativeSessionNew(h, lang.code)
-            if (session == 0L) {
-                throw Exception(
-                    "Could not start voice recognition: " + TinyAsrNative.nativeLastError()
+            // Mixed mode: 1 thread per model; single mode: 2 for the one
+            // model. Total inference threads stay at 2 either way.
+            val threadsEach = if (mode.languages.size > 1) 1 else 2
+            for (lang in mode.languages) {
+                val h = ensureLoaded(lang, threadsEach)
+                val session = TinyAsrNative.nativeSessionNew(h, lang.code)
+                if (session == 0L) {
+                    throw Exception(
+                        "Could not start voice recognition: " +
+                            TinyAsrNative.nativeLastError()
+                    )
+                }
+                TinyAsrNative.nativeSessionSetContext(
+                    session, contextTitle.trim(), VoiceCommands.HOTWORDS
                 )
+                sessions += lang to session
             }
-            TinyAsrNative.nativeSessionSetContext(
-                session, contextTitle.trim(), VoiceCommands.HOTWORDS
-            )
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             )
@@ -135,18 +136,38 @@ class VoiceEngine(context: Context) {
             }
             val shorts = ShortArray(CHUNK_SAMPLES)
             val floats = FloatArray(CHUNK_SAMPLES)
+            var lastSpeechMs = System.currentTimeMillis()
+            val sessionStartMs = lastSpeechMs
             while (!stopRequested.get()) {
                 val n = recorder.read(shorts, 0, CHUNK_SAMPLES)
                 if (n < 0) throw Exception("Microphone read failed ($n)")
                 if (n == 0) continue
-                for (i in 0 until n) floats[i] = shorts[i] / 32768f
-                val json = TinyAsrNative.nativeSessionPush(
-                    session, if (n == CHUNK_SAMPLES) floats else floats.copyOf(n)
-                )
-                postEvents(json)
+                var sumSq = 0.0
+                for (i in 0 until n) {
+                    floats[i] = shorts[i] / 32768f
+                    sumSq += floats[i] * floats[i]
+                }
+                val rms = kotlin.math.sqrt(sumSq / n).toFloat()
+                if (rms > SPEECH_RMS) lastSpeechMs = System.currentTimeMillis()
+                val level = (rms * 6f).coerceIn(0f, 1f)
+                main.post { listener?.onLevel(level) }
+                // Clean auto-finish after a long silence (20 s) once the
+                // owner has had time to think between phrases.
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - sessionStartMs > SILENCE_STOP_MS &&
+                    nowMs - lastSpeechMs > SILENCE_STOP_MS
+                ) {
+                    break
+                }
+                val chunk = if (n == CHUNK_SAMPLES) floats else floats.copyOf(n)
+                for ((lang, session) in sessions) {
+                    postEvents(lang, TinyAsrNative.nativeSessionPush(session, chunk))
+                }
             }
             if (listener != null) {
-                postEvents(TinyAsrNative.nativeSessionFinish(session))
+                for ((lang, session) in sessions) {
+                    postEvents(lang, TinyAsrNative.nativeSessionFinish(session))
+                }
             }
         } catch (e: Exception) {
             if (!stopRequested.get()) {
@@ -159,18 +180,20 @@ class VoiceEngine(context: Context) {
             } catch (_: Throwable) {
             }
             recorder?.release()
-            if (session != 0L) TinyAsrNative.nativeSessionFree(session)
+            for ((_, session) in sessions) TinyAsrNative.nativeSessionFree(session)
             running.set(false)
             main.post { listener?.onFinished() }
         }
     }
 
-    private fun postEvents(json: String) {
-        main.post { listener?.onEvents(json) }
+    private fun postEvents(lang: VoiceLanguage, json: String) {
+        main.post { listener?.onEvents(lang, json) }
     }
 
     private companion object {
         const val SAMPLE_RATE = 16000
         const val CHUNK_SAMPLES = 3200 // 200 ms
+        const val SPEECH_RMS = 0.012f
+        const val SILENCE_STOP_MS = 20_000L
     }
 }
